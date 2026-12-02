@@ -1,8 +1,11 @@
 import os, json, time, math, sqlite3, hmac, threading, secrets, base64
 from pathlib import Path
+from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlsplit
-from datetime import datetime, timezone
+from urllib.parse import urlsplit, parse_qs
+from markets import CATALOG
+import paper, winstats
+from datetime import datetime, timezone, timedelta
 
 ROOT=Path(__file__).resolve().parent
 DB=Path(os.getenv('BOT_DB',str(ROOT/('bot_'+os.getenv('DATA_SOURCE','tradingview')+'.sqlite3'))))
@@ -12,19 +15,23 @@ TF='5'
 SOURCE=os.getenv('DATA_SOURCE','tradingview').lower()
 feed_status='Đang chờ dữ liệu'
 feed_history=[]
+feed_ok=False
+feed_updated=None
 if SOURCE=='twelvedata': SYMBOL='XAU/USD'
 BIND=os.getenv('BOT_BIND','127.0.0.1')
 ORIGIN=os.getenv('DASHBOARD_ORIGIN','')
 STARTED=int(time.time()*1000)
 LOCK=threading.Lock()
 KEYS=['open','high','low','close','ema20','ema50','rsi','macd','macd_signal','atr','bb_upper','bb_lower','fib','h1_close','h1_ema','h4_close','h4_ema','break_high','break_low','fvg']
-def init():
-    with sqlite3.connect(DB) as c:
+def paper_path(): return DB.parent / "paper_v10.sqlite3"
+
+def init(db=None):
+    with closing(sqlite3.connect(db or DB)) as c, c:
         c.executescript("""CREATE TABLE IF NOT EXISTS bars (ts INTEGER PRIMARY KEY, payload TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS scans (ts INTEGER PRIMARY KEY, details TEXT NOT NULL);""")
 
-def validate(p, now=None):
-    if not isinstance(p,dict) or p.get('symbol')!=SYMBOL or str(p.get('tf'))!=TF: raise ValueError('Sai mã giao dịch hoặc khung M5')
+def validate(p, now=None, symbol=None):
+    if not isinstance(p,dict) or p.get('symbol')!=(symbol or SYMBOL) or str(p.get('tf'))!=TF: raise ValueError('Sai mã giao dịch hoặc khung M5')
     ts=p.get('ts'); now=int(time.time()*1000) if now is None else now
     if type(ts) is not int or ts>now+30000 or ts<now-600000: raise ValueError('Nến quá hạn hoặc thời gian không hợp lệ')
     for k in KEYS:
@@ -62,9 +69,17 @@ def analysis(p, signal):
         'Bollinger (vị trí)': f"Dải dưới {p['bb_lower']:.2f}; dải trên {p['bb_upper']:.2f}",
     }
 
-def record(p):
-    p=validate(p); ts=p['ts']; signal=evaluate(p)
-    with LOCK,sqlite3.connect(DB) as c:
+def record(p, advanced=None, symbol=None, db=None):
+    p=validate(p,symbol=symbol); ts=p['ts']; signal=evaluate(p); values=analysis(p,signal); zones=[]
+    if advanced is not None:
+        from strategies import aggregate
+        extra, detail, adx=advanced[:3]
+        if len(advanced)>3: zones=advanced[3]
+        signal['votes'].update(extra); values.update(detail)
+        groups,gb,gs=aggregate(signal['votes']); signal.update(groups=groups,group_buy=gb,group_sell=gs, buy=sum(x==1 for x in signal['votes'].values()),sell=sum(x==-1 for x in signal['votes'].values()))
+        trend=signal['votes']['Xu hướng H1/H4']; signal['side']='BUY' if gb>=3 and gs<=1 and trend==1 else 'SELL' if gs>=3 and gb<=1 and trend==-1 else 'WAIT'
+    signal['total']=sum(v is not None for v in signal['votes'].values())
+    with LOCK,closing(sqlite3.connect(db or DB)) as c, c:
         last=c.execute('SELECT MAX(ts) FROM bars').fetchone()[0]
         if last is not None and ts<=last: return {'status':'ignored_duplicate_or_old'}
         gap=last is not None and ts-last>300000
@@ -72,22 +87,27 @@ def record(p):
         why='Chưa đủ đồng thuận hoặc xu hướng H1/H4 không phù hợp.'
         if gap: why='Gián đoạn dữ liệu: không phát tín hiệu ở nến đầu sau khoảng trống.'
         elif side!='WAIT':
-            d=max(1.5*p['atr'],0.5); entry=p['close']; sign=1 if side=='BUY' else -1
-            sl=entry-sign*d; tp=entry+sign*2*d
-            if min(sl,tp)>0:
-                plan={'side':side,'ts':ts,'entry':entry,'sl':sl,'tp':tp,'atr':p['atr']}
-                why=f"{side}: {max(signal['buy'],signal['sell'])}/8 nhóm đồng thuận, H1/H4 cùng hướng. Mức giá tham chiếu, không đặt lệnh."
-        details={'signal':signal,'values':analysis(p,signal),'why':why,'gap':gap,'plan':plan,'ts':ts}
+            d=max(1.5*p['atr'],0.5) if p['symbol'] in ('XAU/USD','OANDA:XAUUSD') else 1.5*p['atr']; entry=p['close']; sign=1 if side=='BUY' else -1
+            sl=entry-sign*d; tp=entry+sign*2*d; tp1=entry+sign*d; tp3=entry+sign*3*d
+            if min(sl,tp,tp1,tp3)>0:
+                plan={'side':side,'ts':ts,'entry':entry,'sl':sl,'tp':tp,'tp1':tp1,'tp2':tp,'tp3':tp3,'risk_distance':d,'atr':p['atr']}
+                why=f"{side}: {max(signal['buy'],signal['sell'])}/{signal['total']} phương pháp cùng hướng, H1/H4 cùng hướng. Mức giá tham chiếu, không đặt lệnh."
+        details={'signal':signal,'values':values,'why':why,'gap':gap,'zones':zones,'plan':plan,'ts':ts}
         c.execute('INSERT INTO bars VALUES (?,?)',(ts,json.dumps(p)))
         c.execute('INSERT INTO scans VALUES (?,?)',(ts,json.dumps(details,ensure_ascii=False)))
         return {'status':'signal' if plan else 'watch',**details}
 
-def state():
-    with LOCK,sqlite3.connect(DB) as c:
+def state(db=None):
+    with LOCK,closing(sqlite3.connect(db or DB)) as c, c:
         bars=[json.loads(r[0]) for r in c.execute('SELECT payload FROM bars ORDER BY ts DESC LIMIT 100')][::-1]
         scans=[json.loads(r[0]) for r in c.execute('SELECT details FROM scans ORDER BY ts DESC LIMIT 100')]
+        vn=timezone(timedelta(hours=7)); today=datetime.now(vn); midnight=today.replace(hour=0,minute=0,second=0,microsecond=0)
+        start=int(midnight.timestamp()*1000); end=start+86400000
+        rows=c.execute('SELECT details FROM scans WHERE ts>=? AND ts<?',(start,end)).fetchall()
+        history=c.execute('SELECT b.payload,s.details FROM bars b JOIN scans s ON b.ts=s.ts ORDER BY b.ts DESC LIMIT 5000').fetchall()[::-1]
+        daily={'date':today.date().isoformat(),'signals':sum(bool(json.loads(r[0]).get('plan')) for r in rows),'scans':len(rows)}
     if SOURCE=='twelvedata' and feed_history: bars=feed_history
-    return {'source':SOURCE,'feed_status':feed_status,'symbol':SYMBOL,'bars':bars,'scans':scans,'server_time':int(time.time()*1000),'mode':'SIGNALS_ONLY'}
+    return {'source':SOURCE,'feed_status':feed_status,'feed_ok':feed_ok if SOURCE=='twelvedata' else None,'feed_updated':feed_updated,'symbol':SYMBOL,'bars':bars,'scans':scans,'today':daily,'win_stats':winstats.summarize(history),'server_time':int(time.time()*1000),'mode':'SIGNALS_ONLY'}
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self,*args): pass # avoid logging webhook token
@@ -101,12 +121,22 @@ class Handler(BaseHTTPRequestHandler):
         if os.getenv('SINGLE_PORT')=='1' and path!='/health':
             expected='Basic '+base64.b64encode((os.getenv('DASHBOARD_USER','aurum')+':'+os.getenv('DASHBOARD_PASSWORD','')).encode()).decode()
             if not hmac.compare_digest(self.headers.get('Authorization',''),expected):
-                self.send_response(401); self.send_header('WWW-Authenticate','Basic realm="AURUM"'); self.end_headers(); return
+                self.send_response(401); self.send_header('WWW-Authenticate','Basic realm="Bot Trader AI VIP"'); self.end_headers(); return
         if path=='/': return self.reply(200,(ROOT/'dashboard.html').read_bytes(),'text/html; charset=utf-8')
         assets={'/manifest.webmanifest':'application/manifest+json','/icon-192.png':'image/png','/icon-512.png':'image/png','/sw.js':'application/javascript','/offline.html':'text/html; charset=utf-8'}
         if path in assets: return self.reply(200,(ROOT/path[1:]).read_bytes(),assets[path])
-        if path=='/health': return self.reply(200,{'status':'ok','mode':'SIGNALS_ONLY'})
-        if path=='/api/state': return self.reply(200,state())
+        if path=='/health': return self.reply(200,{'status':'ok','mode':'PAPER_ONLY','version':'10.0'})
+        if path=='/api/state':
+            if SOURCE=='twelvedata':
+                import feed
+                symbol=parse_qs(urlsplit(self.path).query).get('symbol',[feed.active_symbol])[0]
+                if symbol not in CATALOG: return self.reply(400,{'error':'Mã không hỗ trợ'})
+                result=feed.market_state(symbol)
+                result['paper']=paper.snapshot(paper_path()); result['mode']='PAPER_ONLY'
+                return self.reply(200,result)
+            result=state()
+            result['paper']=paper.snapshot(paper_path()); result['mode']='PAPER_ONLY'
+            return self.reply(200,result)
         return self.reply(404,{'error':'not found'})
     def do_POST(self):
         path=urlsplit(self.path).path
@@ -116,7 +146,9 @@ class Handler(BaseHTTPRequestHandler):
         try:
             n=int(self.headers.get('Content-Length','0'))
             if not 0<n<=12000: raise ValueError('Kích thước yêu cầu không hợp lệ')
-            p=json.loads(self.rfile.read(n)); out=record(p); self.reply(200,out)
+            p=json.loads(self.rfile.read(n)); out=record(p);
+            if out["status"]!="ignored_duplicate_or_old": paper.process(paper_path(),p,out)
+            self.reply(200,out)
         except (ValueError,TypeError,OverflowError) as e: self.reply(400,{'error':str(e)})
         except sqlite3.Error: self.reply(503,{'error':'database unavailable'})
 

@@ -1,32 +1,19 @@
-# AURUM Signal V3.0 — ứng dụng web PWA
+# BOT TRADER AI VIP – V10 / Paper Trading
 
-Chỉ phân tích và ghi nhận tín hiệu, không MT5, không tài khoản sàn, không giao dịch thật hoặc giả lập. Mã mặc định OANDA:XAUUSD, nến M5 đóng; H1/H4 dùng nến khung lớn đã xác nhận. Quy tắc 5/8 đồng thuận, chênh lệch ít nhất 3 phiếu và H1/H4 cùng hướng; mức Entry/SL/TP là tham chiếu, chưa kiểm định lợi nhuận. Biểu đồ thị trường TradingView là widget độc lập, có thể trễ; biểu đồ tín hiệu chỉ chứa dữ liệu sau khi bắt đầu nhận webhook. App kiểm tra máy chủ mỗi 2 giây khi đang mở; không push nền; âm báo khi app đang mở sau khi bật. VPS chạy liên tục nhưng thị trường có giờ đóng cửa, dữ liệu có thể gián đoạn. Không dùng giá giả lập trên màn hình live. Demo riêng có nhãn rõ ràng.
+## Cập nhật app trên iPhone
+1. Giải nén ZIP trong Tệp, mở thư mục bot_trader_v10.
+2. Tải các file bên trong lên **gốc** repository hiện tại https://github.com/cubin1562-creator/aurum-signal/upload/main (không tải ZIP, không thêm thư mục bao ngoài). Commit changes. Dockerfile mới và paper.py bắt buộc.
+3. Render > dịch vụ đang dùng > Manual Deploy > Deploy latest commit. Giữ DATA_SOURCE=twelvedata, TWELVEDATA_API_KEY, SINGLE_PORT=1, DASHBOARD_USER, DASHBOARD_PASSWORD (ít nhất 16 ký tự). Không đưa bí mật vào GitHub. Không cần MT5 hoặc tài khoản sàn. Có thể xóa các biến MT5_BRIDGE_TOKEN cũ và file mt5_bridge.py/account_readonly.py cũ khỏi repo; Dockerfile mới không dùng chúng và server không có endpoint MT5.
+4. Mở lại URL cũ trong Safari, tải lại. /health phải báo version 10.0, mode PAPER_ONLY. Nếu WAIT DATA, kiểm tra Logs và quyền API cho mã đang chọn. Không có giá mới thì không tự mở lệnh.
 
-## Chạy trên máy tính để kiểm thử
-Cài Python 3.10 trở lên. Mở terminal trong thư mục aurum_app. Không cần thư viện Python ngoài chuẩn.
+## Tài khoản mô phỏng
+- Một ví USD chung, 10.000 USD mỗi ngày theo múi giờ Việt Nam. Reset lúc server xử lý lần đầu sau 00:00; số dư ngày trước không chuyển sang ngày mới. Lệnh còn mở được định giá theo nến cuối đã quan sát, không giả định đã khớp tại 00:00. Báo cáo ngày liền trước lưu cùng ví.
+- Mở BUY/SELL khi có plan hợp lệ từ nến M5 xác nhận, giá đóng nến là giá vào giả định. Không mở lại trên cùng nến; chỉ có một vị thế. Khi giữ vị thế, vòng quét ưu tiên mã đó kể cả người dùng chọn mã khác. Các mức TP 1R/2R/3R đóng 1/3 khối lượng lần lượt; SL đóng toàn bộ phần còn lại. Nếu một nến chạm SL lẫn TP, tính SL trước; khi giá mở vượt SL, dùng giá mở bất lợi. Nếu thiếu nến liên tục, thoát mô phỏng ở giá mở nến tiếp theo nhận được và đánh dấu GAP. Không giả lập đường giá đã mất.
+- Rủi ro mục tiêu 0,5% số dư mỗi lệnh (bao gồm phí giả định); không đòn bẩy, khối lượng phân số và giá trị danh nghĩa tối đa theo số dư. Dừng mở lệnh khi số dư <= 9.800 USD; lỗ thực tế mô phỏng có thể vượt ngưỡng do gap. Phí giả định 0,01% giá trị danh nghĩa mỗi lượt mở/đóng; chưa mô hình hóa đầy đủ spread, slippage, swap, tick size hoặc phí thực của sàn.
+- Lãi/lỗ thực hiện = số dư hiện tại trừ 10.000 USD (đã trừ phí giả định); floating theo giá đóng nến mới nhất, equity = số dư + floating, lãi/lỗ tổng ngày = equity - 10.000. Nếu giá quá cũ, equity/floating/tổng ngày để trống. Tỷ lệ thắng ảo = số vị thế đóng có P/L ròng dương / số vị thế đã đóng. Không tính phần trăm khi chưa có vị thế đóng. Nhật ký tối đa 100 sự kiện gần nhất trong ngày. Mức giá, khối lượng và kết quả chỉ là mô phỏng.
+- Các mã USD quote, USD base và cổ phiếu/ETF USD trong catalog hỗ trợ P/L quy đổi đơn giản. Cặp chéo EUR/JPY và GBP/JPY vẫn xem chỉ báo nhưng chưa tự đặt lệnh mô phỏng vì thiếu tỷ giá quy đổi USD. Đồng HG1 và dầu dùng đơn vị giá giả định, không mô phỏng hợp đồng futures thật.
+- Giữ bộ chỉ báo và bảng tỷ lệ thắng lịch sử V9 (TP1 trước SL trong 12 nến M5, tối thiểu 50 mẫu). Đây không phải xác suất thắng tương lai và khác tỷ lệ thắng của ví ảo. Không sinh số liệu giả trong chế độ thật. Robot chính, 4 nhện, 30 mã và dashboard V8/V9 được giữ.
+- SQLite lưu ví trong cùng thư mục dữ liệu với bot. Render Free tự ngủ, có thể mất toàn bộ dữ liệu khi restart/redeploy. Muốn lưu bền cần persistent disk phù hợp và cấu hình BOT_DB trỏ vào đó; chưa triển khai hoặc mua dịch vụ thay người dùng. Không bảo đảm 24/24 với gói miễn phí. Một mã được quét mỗi lần; dữ liệu từng mã tùy quyền Twelve Data.
 
-Linux/macOS:
-```sh
-export TV_WEBHOOK_TOKEN=$(python3 -c 'import secrets; print(secrets.token_hex(32))')
-python3 bot.py
-```
-Windows PowerShell:
-```powershell
-$env:TV_WEBHOOK_TOKEN = python -c "import secrets; print(secrets.token_hex(32))"
-python bot.py
-```
-Mở http://localhost:8000. Mở http://localhost:8000/?demo=1 để xem dữ liệu minh họa. Local không nhận webhook Internet. Không dùng token demo cho production. Chạy `python -m unittest -v` để kiểm tra.
-
-## Triển khai 24/7
-1. Thuê VPS Linux, cài Docker Engine và Docker Compose plugin, cấu hình DNS A của tên miền trỏ tới IPv4 VPS. Mở TCP 80/443, bảo vệ SSH, không mở cổng 8000/8001 trực tiếp. Copy thư mục aurum_app lên VPS.
-2. `cp .env.example .env`; tạo token ngẫu nhiên bằng `python3 -c 'import secrets; print(secrets.token_hex(32))'`. Token chỉ dùng cho webhook; không dùng mật khẩu TradingView hay mật khẩu sàn. Không chia sẻ URL webhook. Tạo hash đăng nhập dashboard: `docker run --rm -it caddy:2 caddy hash-password` và nhập mật khẩu mạnh khi được hỏi.
-3. Điền DOMAIN, TV_WEBHOOK_TOKEN, DASHBOARD_USER, DASHBOARD_HASH trong `.env`, giữ dấu nháy đơn quanh bcrypt hash để tránh Compose nội suy ký tự $. Đặt quyền `chmod 600 .env`. Cấu hình mặc định Caddy lọc IP webhook TradingView; đối chiếu danh sách IP hiện tại ở tài liệu chính thức trước khi chạy. Nếu có reverse proxy/CDN phía trước, cần thiết lập xác thực nguồn phù hợp; không bỏ lọc IP một cách tùy tiện.
-4. `docker compose up -d --build`; xem trạng thái `docker compose ps`, nhật ký `docker compose logs --tail=50 bot proxy`. Mở https://TEN-MIEN; đăng nhập bằng user/mật khẩu đã đặt. Dữ liệu SQLite lưu trong volume bot_data; sao lưu volume định kỳ. Khởi động lại container khi lỗi tiến trình theo restart policy; healthcheck chỉ báo lỗi, không tự chữa mọi lỗi. Đảm bảo Docker khởi động cùng VPS.
-5. TradingView: bật 2FA, chọn đúng mã OANDA:XAUUSD, M5, nến thông thường. Mở Pine Editor, dán tradingview.pine, Save, Add to chart. Tạo Alert điều kiện chỉ báo Aurum Forex Bot — Any alert() function call. Trong Notifications bật Webhook URL và điền `https://TEN-MIEN/webhook/TOKEN_RIENG`. Cần gói TradingView hỗ trợ webhook và alert hoạt động; chú ý ngày hết hạn và kiểm tra log gửi. Chờ nến M5 đóng để nhận dữ liệu; không có lịch sử hồi tố. Đổi mã hoặc Pine Script thì tạo lại alert, đảm bảo BOT_SYMBOL tương ứng và dùng cơ sở dữ liệu mới để không trộn mã.
-6. iPhone: Safari → địa chỉ HTTPS → đăng nhập → Chia sẻ → Thêm vào màn hình chính → Mở dưới dạng ứng dụng web (nếu có) → Thêm. Android: Chrome → menu → Cài đặt ứng dụng / Thêm vào màn hình chính (tùy trình duyệt). Đây không phải IPA/APK hay bản phát hành App Store. App cần Internet; khi mất kết nối hiện OFFLINE. VPS tiếp tục ghi tín hiệu khi điện thoại tắt, nhưng âm báo chỉ hoạt động khi app mở.
-
-## Tài liệu chính thức
-- https://www.tradingview.com/support/solutions/43000529348-how-to-configure-webhook-alerts/
-- https://support.apple.com/en-ie/guide/iphone/iphea86e5236/ios
-
-Chưa triển khai VPS, chưa kết nối TradingView thật, chưa kiểm thử Pine Editor, chưa thử cài trên iPhone vật lý, chưa backtest. Python và UI được kiểm tra cục bộ. Các chỉ báo chỉ là quy tắc đơn giản; điểm đồng thuận không phải xác suất thắng. Không đảm bảo lợi nhuận.
+## Kiểm thử
+`python -m unittest -q` — 42 bài, gồm kiểm tra TP chia phần, SELL, SL ưu tiên, duplicate, reset, gap, dữ liệu cũ, giới hạn danh nghĩa và lỗ ngày. Chưa xác nhận API thật, chưa kiểm thử trên iPhone vật lý hoặc giao dịch thực tế; chưa backtest hiệu quả chiến lược.

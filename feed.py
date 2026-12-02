@@ -1,8 +1,9 @@
 """Twelve Data candle adapter. No order execution, no API key in browser."""
 import os, time, json, math, statistics
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from urllib.parse import urlencode
 from urllib.request import urlopen
+from urllib.error import HTTPError
 
 PERIODS={'5min':300,'1h':3600,'4h':14400}
 def ema(xs,n):
@@ -17,7 +18,7 @@ def wilder(xs,n):
 
 def parse(raw,interval,now):
     if raw.get('status')=='error' or not isinstance(raw.get('values'),list):
-        raise ValueError('API chưa cấp dữ liệu; kiểm tra key, quyền XAU/USD hoặc hạn mức.')
+        raise ValueError('Twelve Data: '+{401:'API key không hợp lệ',403:'Không có quyền truy cập mã thị trường',404:'Không tìm thấy mã',429:'Hết hạn mức API'}.get(raw.get('code'),'Không có dữ liệu mã thị trường; kiểm tra quyền và hạn mức'))
     result={}
     for row in raw['values']:
         t=int(datetime.strptime(row['datetime'],'%Y-%m-%d %H:%M:%S').replace(tzinfo=timezone.utc).timestamp())+PERIODS[interval]
@@ -25,12 +26,19 @@ def parse(raw,interval,now):
         o,h,l,c=(float(row[k]) for k in ('open','high','low','close'))
         if not all(map(math.isfinite,(o,h,l,c))) or not 0<l<=min(o,c)<=max(o,c)<=h: raise ValueError('OHLC không hợp lệ')
         result[t]=dict(ts=t*1000,open=o,high=h,low=l,close=c)
+        try:
+            vol=float(row.get('volume',0))
+            if math.isfinite(vol) and vol>0: result[t]['volume']=vol
+        except (TypeError,ValueError): pass
     return [result[t] for t in sorted(result)]
 
-def fetch(interval,now):
-    params=urlencode({'symbol':'XAU/USD','interval':interval,'outputsize':300,'timezone':'UTC','apikey':os.environ['TWELVEDATA_API_KEY']})
-    with urlopen('https://api.twelvedata.com/time_series?'+params,timeout=15) as r:
-        return parse(json.load(r),interval,now)
+def fetch(interval,now,symbol='XAU/USD'):
+    params=urlencode({'symbol':symbol,'interval':interval,'outputsize':300,'timezone':'UTC','apikey':os.environ['TWELVEDATA_API_KEY']})
+    try:
+        with urlopen('https://api.twelvedata.com/time_series?'+params,timeout=15) as r:
+            return parse(json.load(r),interval,now)
+    except HTTPError as e:
+        raise ValueError('Twelve Data HTTP '+str(e.code)+'; '+{401:'kiểm tra API key',403:'kiểm tra quyền dữ liệu',429:'kiểm tra hạn mức'}.get(e.code,'kiểm tra dịch vụ')) from None
 
 def make_payload(m,h1,h4,symbol):
     if min(len(m),len(h1),len(h4))<60: raise ValueError('Chưa đủ nến để tính chỉ báo')
@@ -45,21 +53,70 @@ def make_payload(m,h1,h4,symbol):
     hist=[dict(b,ema20=a,ema50=z) for b,a,z in zip(m,ema(c,20),ema(c,50))][-100:]
     return p,hist
 
+# Only one selected market is polled at a time, to respect free-plan limits.
+from markets import CATALOG
+from collections import deque
+import threading
+from pathlib import Path
+active_symbol='XAU/USD'
+_snapshots={}
+_guard=threading.Lock()
+
+def market_state(symbol):
+    global active_symbol
+    with _guard:
+        active_symbol=symbol
+        result=dict(_snapshots.get(symbol,dict(symbol=symbol,bars=[],scans=[],feed_ok=False,feed_status='Đang chờ lượt lấy dữ liệu cho '+symbol)))
+    if result.get('today',{}).get('date')!=datetime.now(timezone(timedelta(hours=7))).date().isoformat(): result.pop('today',None)
+    result.update(source='twelvedata',server_time=int(time.time()*1000),mode='SIGNALS_ONLY')
+    return result
+
+class Budget:
+    def __init__(self,path,limit=700):
+        self.path=Path(path); self.limit=limit; self.minute=deque()
+    def take(self,now):
+        while self.minute and now-self.minute[0]>=60:self.minute.popleft()
+        if len(self.minute)>=6: raise ValueError('Tạm dừng: giới hạn 6 lượt/phút của app.')
+        day=datetime.fromtimestamp(now,timezone.utc).date().isoformat()
+        try: previous=json.loads(self.path.read_text())
+        except (OSError,ValueError): previous={}
+        count=previous.get('count',0) if previous.get('day')==day else 0
+        if count>=self.limit: raise ValueError('Đã đạt giới hạn API/ngày của app.')
+        self.path.write_text(json.dumps({'day':day,'count':count+1})); self.minute.append(now)
+
 def run(bot):
-    cache={}; slots={}
+    cache={}; slots={}; initialized=set(); budget=Budget(bot.DB.parent/'v7_budget.json')
     while True:
         now=int(time.time()); slot=(now-25)//300
+        with _guard: symbol=active_symbol
         try:
-            if slots.get('5min')!=slot:
-                slots['5min']=slot # do not hammer API on error
-                m=fetch('5min',now)
+            position=bot.paper.snapshot(bot.paper_path()).get("position")
+            if position: symbol=position["symbol"]
+        except Exception:
+            print("PAPER: không đọc được sổ mô phỏng",flush=True)
+        if slots.get((symbol,'5min'))!=slot:
+            slots[(symbol,'5min')]=slot
+            try:
+                def get(iv):
+                    budget.take(time.time()); return fetch(iv,now,symbol)
+                m=get('5min')
                 if not m or now*1000-m[-1]['ts']>600000: raise ValueError('Chưa có nến M5 mới; thị trường có thể đóng hoặc dữ liệu trễ.')
                 for iv in ('1h','4h'):
-                    s=(now-25)//PERIODS[iv]
-                    if slots.get(iv)!=s or iv not in cache:
-                        cache[iv]=fetch(iv,now); slots[iv]=s
-                p,hist=make_payload(m,cache['1h'],cache['4h'],bot.SYMBOL)
-                bot.record(p); bot.feed_history=hist; bot.feed_status='Đã đọc Twelve Data; nến M5 xác nhận.'
-        except Exception as exc:
-            bot.feed_status=str(exc) if isinstance(exc,ValueError) else 'Lỗi kết nối Twelve Data; kiểm tra mạng hoặc quyền API.'
+                    key=(symbol,iv); s=(now-25)//PERIODS[iv]
+                    if slots.get(key)!=s or key not in cache:
+                        cache[key]=get(iv); slots[key]=s
+                p,hist=make_payload(m,cache[(symbol,'1h')],cache[(symbol,'4h')],symbol)
+                from strategies import expanded
+                db=bot.DB.parent/('v7_'+symbol.replace('/','_')+'.sqlite3')
+                if symbol not in initialized: bot.init(db);initialized.add(symbol)
+                out=bot.record(p,expanded(m,p),symbol=symbol,db=db)
+                if out["status"]!="ignored_duplicate_or_old": bot.paper.process(bot.paper_path(),p,out)
+                result=bot.state(db);result.update(symbol=symbol,bars=hist,feed_ok=True,feed_updated=int(time.time()*1000),feed_status='Đã đọc Twelve Data; nến M5 xác nhận.')
+                with _guard: _snapshots[symbol]=result
+            except Exception as exc:
+                message=str(exc) if isinstance(exc,ValueError) else 'Lỗi kết nối hoặc dữ liệu; kiểm tra Render Logs.'
+                with _guard:
+                    result=dict(_snapshots.get(symbol,dict(symbol=symbol,bars=[],scans=[])))
+                    result.update(feed_ok=False,feed_status=message);_snapshots[symbol]=result
+                print('FEED',symbol,message,flush=True)
         time.sleep(5)
