@@ -1,0 +1,27 @@
+services:
+  - type: web
+    name: aurum-signal
+    runtime: python
+    plan: starter
+    buildCommand: python -m compileall bot.py feed.py
+    startCommand: python bot.py
+    healthCheckPath: /health
+    disk:
+      name: aurum-data
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: BOT_BIND
+        value: 0.0.0.0
+      - key: SINGLE_PORT
+        value: '1'
+      - key: DATA_SOURCE
+        value: twelvedata
+      - key: BOT_DB
+        value: /var/data/twelvedata.sqlite3
+      - key: TWELVEDATA_API_KEY
+        sync: false
+      - key: DASHBOARD_USER
+        value: aurum
+      - key: DASHBOARD_PASSWORD
+        generateValue: true

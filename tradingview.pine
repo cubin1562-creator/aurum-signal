@@ -1,0 +1,26 @@
+//@version=6
+indicator("Aurum Forex Bot - webhook M5", overlay=true)
+ema20 = ta.ema(close, 20)
+ema50 = ta.ema(close, 50)
+rsi = ta.rsi(close, 14)
+[mac, sig, hist] = ta.macd(close, 12, 26, 9)
+atr = ta.atr(14)
+[basis, upper, lower] = ta.bb(close, 20, 2.0)
+hi = ta.highest(high[1], 20)
+lo = ta.lowest(low[1], 20)
+fh = ta.highest(high[1], 50)
+fl = ta.lowest(low[1], 50)
+fib = fh - (fh - fl) * 0.382
+fvg = low > high[2] ? 1 : high < low[2] ? -1 : 0
+[h1c, h1e] = request.security(syminfo.tickerid, "60", [close[1], ta.ema(close, 50)[1]], lookahead=barmerge.lookahead_on)
+[h4c, h4e] = request.security(syminfo.tickerid, "240", [close[1], ta.ema(close, 50)[1]], lookahead=barmerge.lookahead_on)
+num(float v) => str.tostring(v, "0.##########")
+ready = timeframe.period == "5" and barstate.isconfirmed and not na(ema50 + rsi + mac + sig + atr + upper + lower + fib + hi + lo + h1c + h1e + h4c + h4e)
+if ready and atr > 0
+    msg = '{"symbol":"' + syminfo.tickerid + '","tf":"5","ts":' + str.tostring(time_close) + ',"open":' + num(open) + ',"high":' + num(high) + ',"low":' + num(low) + ',"close":' + num(close) + ',"ema20":' + num(ema20) + ',"ema50":' + num(ema50) + ',"rsi":' + num(rsi) + ',"macd":' + num(mac) + ',"macd_signal":' + num(sig) + ',"atr":' + num(atr) + ',"bb_upper":' + num(upper) + ',"bb_lower":' + num(lower) + ',"fib":' + num(fib) + ',"h1_close":' + num(h1c) + ',"h1_ema":' + num(h1e) + ',"h4_close":' + num(h4c) + ',"h4_ema":' + num(h4e) + ',"break_high":' + num(hi) + ',"break_low":' + num(lo) + ',"fvg":' + str.tostring(fvg) + '}'
+    alert(msg, alert.freq_once_per_bar_close)
+plot(ema20, "EMA 20", color=color.yellow)
+plot(ema50, "EMA 50", color=color.aqua)
+plot(upper, "BB upper", color=color.new(color.gray, 70))
+plot(lower, "BB lower", color=color.new(color.gray, 70))
+plot(fib, "Fib 38.2", color=color.orange)
